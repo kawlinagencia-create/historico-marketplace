@@ -564,6 +564,7 @@ tr:hover .edit-row-btn{opacity:1}
             <div class="form-card-title" style="margin-bottom:0">📝 Tipos de Alteração</div>
             <span style="font-size:10px;color:var(--text3)" id="cfg-tipos-count"></span>
           </div>
+          <div id="cfg-tipos-status" style="margin-bottom:.6rem"></div>
           <div id="cfg-tipos-lista" style="margin-bottom:.75rem;max-height:240px;overflow-y:auto"></div>
           <div style="display:flex;gap:6px">
             <input id="cfg-tipo-input" type="text" placeholder="Ex: Banner principal..." style="flex:1;padding:7px 9px;border-radius:7px;border:1px solid var(--border);background:var(--bg);font-family:'DM Sans',sans-serif;font-size:12px" onkeydown="if(event.key==='Enter')cfgAdicionarTipo()"/>
@@ -2813,6 +2814,7 @@ const TIPOS_KEY="tipos_alteracao_v2";
 const PLATS_HIDDEN_KEY="plats_hidden";
 // Load tipos from localStorage (pode ser customizado)
 let TIPOS_CUSTOM=JSON.parse(localStorage.getItem(TIPOS_KEY)||JSON.stringify(TIPOS_LIST));
+const TIPOS_PADRAO=[...TIPOS_LIST];
 // Overwrite TIPOS_LIST with custom
 TIPOS_LIST.length=0;TIPOS_CUSTOM.forEach(t=>TIPOS_LIST.push(t));
 
@@ -2861,6 +2863,10 @@ function renderConfigTipos(){
   const lista=document.getElementById("cfg-tipos-lista");
   const count=document.getElementById("cfg-tipos-count");
   if(count) count.textContent=TIPOS_LIST.length+" tipo"+(TIPOS_LIST.length!==1?"s":"");
+  const stEl=document.getElementById("cfg-tipos-status");
+  if(stEl) stEl.innerHTML=_tiposNoBanco
+    ?`<div style="font-size:10px;color:#2E7D32;background:#E8F5E9;border-radius:6px;padding:5px 8px;display:flex;justify-content:space-between;align-items:center;gap:8px"><span>✅ Salvos no banco — todos da equipe veem a mesma lista</span><span onclick="cfgRestaurarTiposPadrao()" style="cursor:pointer;text-decoration:underline;white-space:nowrap">Restaurar padrão</span></div>`
+    :`<div style="font-size:10px;color:#B71C1C;background:#FFEBEE;border-radius:6px;padding:6px 8px">⚠️ Estes tipos estão salvos só neste navegador (não aparecem para os outros).<br>Motivo: <strong>${escRel(_tiposErro||"tabela tipos_alteracao não encontrada")}</strong><br>Rode o SQL de criação da tabela no Supabase e recarregue a página.</div>`;
   if(!lista) return;
   lista.innerHTML=TIPOS_LIST.map(t=>`
     <div class="cfg-item">
@@ -2870,9 +2876,11 @@ function renderConfigTipos(){
 }
 
 // Tipos de alteração ficam no Supabase (tabela tipos_alteracao) para valer em qualquer
-// computador/navegador. Se a tabela ainda não existir, cai no modo antigo (só neste navegador).
+// computador/navegador. Se a tabela não existir ou não aceitar gravação, cai no modo antigo
+// (só neste navegador) e o card de Configurações mostra o motivo.
 let _tiposNoBanco=false;
-const MSG_SQL_TIPOS="⚠️ Salvo só neste navegador: crie a tabela tipos_alteracao no Supabase (veja o SQL)";
+let _tiposErro="";
+const msgErro=(e)=>(e&&(e.message||e.details||e.code))||String(e||"erro desconhecido");
 
 async function carregarTipos(){
   try{
@@ -2886,10 +2894,10 @@ async function carregarTipos(){
       if(eSeed) throw eSeed;
     }
     localStorage.setItem(TIPOS_KEY,JSON.stringify([...TIPOS_LIST]));
-    _tiposNoBanco=true;
+    _tiposNoBanco=true;_tiposErro="";
   }catch(e){
-    _tiposNoBanco=false;
-    console.warn("Tipos: usando o navegador (tabela tipos_alteracao indisponível):",e&&e.message);
+    _tiposNoBanco=false;_tiposErro=msgErro(e);
+    console.warn("Tipos: usando o navegador:",_tiposErro);
   }
   try{renderConfigTipos();renderTiposCheckboxes();renderFiltros();}catch(e){}
 }
@@ -2898,27 +2906,43 @@ async function cfgAdicionarTipo(){
   const inp=document.getElementById("cfg-tipo-input");
   const nome=inp.value.trim();if(!nome)return;
   if(TIPOS_LIST.some(t=>t.toLowerCase()===nome.toLowerCase())){showToast("⚠️ Já existe");return;}
-  if(_tiposNoBanco){
-    const {error}=await sb.from("tipos_alteracao").insert({nome});
-    if(error){console.error(error);showToast("⚠️ Não foi possível salvar o tipo no banco");return;}
-  }
+  const {error}=await sb.from("tipos_alteracao").insert({nome});
+  if(error){
+    if(error.code==="23505"){await carregarTipos();showToast("⚠️ Esse tipo já existe no banco");return;}
+    console.error(error);
+    if(_tiposNoBanco){showToast("⚠️ O banco recusou salvar: "+msgErro(error));return;}
+    _tiposErro=msgErro(error);
+  } else {_tiposNoBanco=true;_tiposErro="";}
   TIPOS_LIST.push(nome);
   localStorage.setItem(TIPOS_KEY,JSON.stringify([...TIPOS_LIST]));
   inp.value="";renderConfigTipos();renderTiposCheckboxes();renderFiltros();
-  showToast(_tiposNoBanco?"✓ '"+nome+"' adicionado!":MSG_SQL_TIPOS);
+  showToast(_tiposNoBanco?"✓ '"+nome+"' adicionado para todos!":"⚠️ Salvo só neste navegador — veja o aviso vermelho em Configurações");
 }
 
 async function cfgRemoverTipo(nome){
   if(!confirm("Remover o tipo '"+nome+"'?")) return;
   if(_tiposNoBanco){
     const {error}=await sb.from("tipos_alteracao").delete().eq("nome",nome);
-    if(error){console.error(error);showToast("⚠️ Não foi possível remover o tipo no banco");return;}
+    if(error){console.error(error);showToast("⚠️ O banco recusou remover: "+msgErro(error));return;}
   }
   const idx=TIPOS_LIST.indexOf(nome);
   if(idx>=0) TIPOS_LIST.splice(idx,1);
   localStorage.setItem(TIPOS_KEY,JSON.stringify([...TIPOS_LIST]));
   renderConfigTipos();renderTiposCheckboxes();renderFiltros();
-  showToast(_tiposNoBanco?"✓ Removido!":MSG_SQL_TIPOS);
+  showToast(_tiposNoBanco?"✓ Removido para todos!":"⚠️ Removido só neste navegador");
+}
+
+// Recoloca os tipos padrão que estiverem faltando (não apaga os que você criou)
+async function cfgRestaurarTiposPadrao(){
+  const faltam=TIPOS_PADRAO.filter(t=>!TIPOS_LIST.includes(t));
+  if(!faltam.length){showToast("✓ Todos os tipos padrão já estão na lista");return;}
+  if(!confirm("Adicionar de volta "+faltam.length+" tipo(s) padrão que estão faltando?")) return;
+  const {error}=await sb.from("tipos_alteracao").upsert(faltam.map(nome=>({nome})),{onConflict:"nome",ignoreDuplicates:true});
+  if(error){console.error(error);showToast("⚠️ O banco recusou: "+msgErro(error));return;}
+  faltam.forEach(t=>TIPOS_LIST.push(t));
+  localStorage.setItem(TIPOS_KEY,JSON.stringify([...TIPOS_LIST]));
+  renderConfigTipos();renderTiposCheckboxes();renderFiltros();
+  showToast("✓ "+faltam.length+" tipo(s) restaurado(s)");
 }
 
 function renderConfigPlats(){
